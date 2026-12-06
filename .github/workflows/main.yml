@@ -1,3 +1,4 @@
+
 name: Prayer Clock Android Build
 
 on:
@@ -38,16 +39,22 @@ jobs:
             -type f -name sdkmanager | sort -V | tail -n 1)
 
           if [ -z "$SDKMANAGER" ]; then
-            echo "::error::Android SDK Manager not found"
+            echo "::error::SDK Manager not found"
             exit 1
           fi
 
-          yes | "$SDKMANAGER" --licenses
+          echo "Accepting Android SDK licenses..."
+
+          yes | "$SDKMANAGER" --licenses || true
+
+          echo "Installing Android SDK packages..."
 
           "$SDKMANAGER" --install \
             "platform-tools" \
             "platforms;android-36" \
             "build-tools;36.0.0"
+
+          echo "Android SDK installation completed."
 
       - name: Find and Extract Android Project
         shell: bash
@@ -69,6 +76,7 @@ jobs:
             fi
 
             mkdir -p "$RUNNER_TEMP/prayerclock"
+
             unzip -oq "$ARCHIVE" -d "$RUNNER_TEMP/prayerclock"
 
             SETTINGS=$(find "$RUNNER_TEMP/prayerclock" \
@@ -87,7 +95,7 @@ jobs:
 
           echo "PROJECT_DIR=$PROJECT_ROOT" >> "$GITHUB_ENV"
 
-          echo "Android project found successfully"
+          echo "Android project found successfully."
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -127,11 +135,12 @@ jobs:
             echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
             echo "KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+
             echo "available=true" >> "$GITHUB_OUTPUT"
 
           else
             echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Signing secrets are missing. Release may be unsigned."
+            echo "::warning::Signing secrets missing. Release may be unsigned."
           fi
 
       - name: Build Release APK and AAB
@@ -154,7 +163,7 @@ jobs:
           test -n "$(find "$PROJECT_DIR/app/build/outputs/bundle/release" \
             -name '*.aab' -print -quit)"
 
-          echo "APK and AAB files found successfully."
+          echo "APK and AAB files verified successfully."
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
