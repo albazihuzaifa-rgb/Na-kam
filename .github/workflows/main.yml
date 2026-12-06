@@ -5,9 +5,43 @@ on:
     branches: [ main, master ]
   pull_request:
   workflow_dispatch:
+    inputs:
+      make_key:
+        description: "Create signing key (run once, then add the secrets)"
+        type: boolean
+        default: false
 
 jobs:
+  keygen:
+    if: ${{ github.event.inputs.make_key == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Generate keystore
+        run: |
+          PASS=$(openssl rand -hex 12)
+          keytool -genkeypair -v -keystore release.jks -alias prayerclock \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass "$PASS" -keypass "$PASS" \
+            -dname "CN=Prayer Clock, O=Prayer Clock, C=PK"
+          base64 -w0 release.jks > KEYSTORE_BASE64.txt
+          printf 'KEYSTORE_PASSWORD=%s\nKEY_PASSWORD=%s\nKEY_ALIAS=prayerclock\n' "$PASS" "$PASS" > secrets_to_add.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signing-key-DELETE-AFTER-USE
+          path: |
+            release.jks
+            KEYSTORE_BASE64.txt
+            secrets_to_add.txt
+          retention-days: 1
+
   build:
+    if: ${{ github.event.inputs.make_key != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
