@@ -1,10 +1,10 @@
+
 name: Android Build
 
 on:
+  workflow_dispatch:
   push:
     branches: [ main, master ]
-  pull_request:
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -12,84 +12,64 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+
     steps:
-      - name: Check out repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Install Android SDK components
+      - name: Extract Android Project
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
-
-      - name: Set up Gradle 8.11.1
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: 8.11.1
-
-      - name: Verify project files
-        run: |
-          test -f settings.gradle.kts
-          test -f app/build.gradle.kts
-          test -f app/src/main/AndroidManifest.xml
-
-      - name: Run unit tests
-        run: gradle --no-daemon testDebugUnitTest
-
-      - name: Build debug APK
-        run: gradle --no-daemon assembleDebug
-
-      - name: Configure release signing when secrets are available
-        id: signing
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-            echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
-            echo "KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          mkdir -p project
+          if [ -f 100001000.zip ]; then
+            unzip -o 100001000.zip -d project
           else
-            echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Signing secrets are not configured. Release APK/AAB will be built unsigned and cannot be uploaded to Google Play until signing is configured."
+            echo "Project ZIP not found!"
+            exit 1
           fi
 
-      - name: Build release APK and AAB
-        run: gradle --no-daemon assembleRelease bundleRelease
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
 
-      - name: Upload debug APK
+      - name: Verify Project
+        run: |
+          test -f project/settings.gradle.kts
+          test -f project/app/build.gradle.kts
+          test -f project/app/src/main/AndroidManifest.xml
+
+      - name: Install Android SDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Run Tests
+        working-directory: project
+        run: gradle testDebugUnitTest
+
+      - name: Build APK
+        working-directory: project
+        run: gradle assembleDebug
+
+      - name: Build AAB
+        working-directory: project
+        run: gradle bundleRelease
+
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: prayer-clock-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-          retention-days: 14
+          name: Prayer-Clock-APK
+          path: project/app/build/outputs/apk/debug/*.apk
 
-      - name: Upload release APK
+      - name: Upload AAB
         uses: actions/upload-artifact@v4
         with:
-          name: prayer-clock-release-apk
-          path: app/build/outputs/apk/release/*.apk
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Upload release AAB
-        uses: actions/upload-artifact@v4
-        with:
-          name: prayer-clock-release-aab
-          path: app/build/outputs/bundle/release/*.aab
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Remove temporary signing key
-        if: always()
-        run: rm -f "$RUNNER_TEMP/release.jks"
-        
+          name: Prayer-Clock-AAB
+          path: project/app/build/outputs/bundle/release/*.aab
+          
