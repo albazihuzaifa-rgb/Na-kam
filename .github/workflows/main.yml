@@ -1,181 +1,51 @@
 
-name: Prayer Clock Android Build
-
-on:
-  push:
-    branches: [main, master]
-  pull_request:
-  workflow_dispatch:
-
-permissions:
-  contents: read
-
-concurrency:
-  group: prayer-clock-${{ github.ref }}
-  cancel-in-progress: true
-
-jobs:
-  build:
-    name: Build APK and AAB
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: Setup Java 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Install Android SDK
-        shell: bash
-        run: |
-          set -e
-
-          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
-            -type f -name sdkmanager | sort -V | tail -n 1)
-
-          if [ -z "$SDKMANAGER" ]; then
-            echo "::error::SDK Manager not found"
-            exit 1
-          fi
-
-          yes | "$SDKMANAGER" --licenses || true
-
-          "$SDKMANAGER" --install \
-            "platform-tools" \
-            "platforms;android-36" \
-            "build-tools;36.0.0"
-
       - name: Find and Extract Android Project
         shell: bash
         run: |
           set -e
 
-          if [ -f "settings.gradle.kts" ] && [ -f "app/build.gradle.kts" ]; then
-            PROJECT_ROOT="$PWD"
-          else
-            ARCHIVE=$(find . -type f \
-              -name "100001000.zip" \
-              -not -path "./.git/*" \
-              -print -quit)
+          mkdir -p "$RUNNER_TEMP/prayerclock/outer"
+          mkdir -p "$RUNNER_TEMP/prayerclock/project"
 
-            if [ -z "$ARCHIVE" ]; then
-              echo "::error::100001000.zip not found"
-              exit 1
-            fi
+          ARCHIVE="PrayerClock-Jamaat-Islamic-Update.zip"
 
-            mkdir -p "$RUNNER_TEMP/prayerclock"
-            unzip -oq "$ARCHIVE" -d "$RUNNER_TEMP/prayerclock"
-
-            SETTINGS=$(find "$RUNNER_TEMP/prayerclock" \
-              -type f -name "settings.gradle.kts" -print -quit)
-
-            if [ -z "$SETTINGS" ]; then
-              echo "::error::settings.gradle.kts missing"
-              exit 1
-            fi
-
-            PROJECT_ROOT=$(dirname "$SETTINGS")
+          if [ ! -f "$ARCHIVE" ]; then
+            ARCHIVE="100001000.zip"
           fi
 
-          test -f "$PROJECT_ROOT/app/build.gradle.kts"
-          test -f "$PROJECT_ROOT/app/src/main/AndroidManifest.xml"
+          if [ ! -f "$ARCHIVE" ]; then
+            echo "::error::Project ZIP not found in repository root"
+            ls -lah
+            exit 1
+          fi
+
+          unzip -oq "$ARCHIVE" -d "$RUNNER_TEMP/prayerclock/outer"
+
+          INNER=$(find "$RUNNER_TEMP/prayerclock/outer" \
+            -type f -name "100001000.zip" -print -quit)
+
+          if [ -n "$INNER" ]; then
+            unzip -oq "$INNER" -d "$RUNNER_TEMP/prayerclock/project"
+          else
+            cp -a "$RUNNER_TEMP/prayerclock/outer/." \
+              "$RUNNER_TEMP/prayerclock/project/"
+          fi
+
+          SETTINGS=$(find "$RUNNER_TEMP/prayerclock/project" \
+            -type f -name "settings.gradle.kts" -print -quit)
+
+          if [ -z "$SETTINGS" ]; then
+            echo "::error::Android project settings.gradle.kts not found"
+            find "$RUNNER_TEMP/prayerclock/project" -maxdepth 4 -type f
+            exit 1
+          fi
+
+          PROJECT_ROOT=$(dirname "$SETTINGS")
+
+          if [ ! -f "$PROJECT_ROOT/app/build.gradle.kts" ]; then
+            echo "::error::App Gradle file not found"
+            exit 1
+          fi
 
           echo "PROJECT_DIR=$PROJECT_ROOT" >> "$GITHUB_ENV"
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.11.1'
-
-      - name: Run Unit Tests
-        run: |
-          gradle --no-daemon \
-            -p "$PROJECT_DIR" testDebugUnitTest
-
-      - name: Build Debug APK
-        run: |
-          gradle --no-daemon \
-            -p "$PROJECT_DIR" assembleDebug
-
-      - name: Prepare Signing Key
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        shell: bash
-        run: |
-          set -e
-
-          if [ -n "$KEYSTORE_BASE64" ] && \
-             [ -n "$KEYSTORE_PASSWORD" ] && \
-             [ -n "$KEY_ALIAS" ] && \
-             [ -n "$KEY_PASSWORD" ]; then
-
-            echo "$KEYSTORE_BASE64" | base64 --decode \
-              > "$RUNNER_TEMP/release.jks"
-
-            echo "KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
-            echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-            echo "KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
-          else
-            echo "::warning::Signing secrets missing. Release may be unsigned."
-          fi
-
-      - name: Build Release APK and AAB
-        run: |
-          gradle --no-daemon \
-            -p "$PROJECT_DIR" \
-            assembleRelease bundleRelease
-
-      - name: Verify Build Outputs
-        shell: bash
-        run: |
-          set -e
-
-          test -n "$(find "$PROJECT_DIR/app/build/outputs/apk/debug" \
-            -name '*.apk' -print -quit)"
-
-          test -n "$(find "$PROJECT_DIR/app/build/outputs/apk/release" \
-            -name '*.apk' -print -quit)"
-
-          test -n "$(find "$PROJECT_DIR/app/build/outputs/bundle/release" \
-            -name '*.aab' -print -quit)"
-
-      - name: Upload Debug APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: PrayerClock-Debug-APK
-          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-
-      - name: Upload Release APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: PrayerClock-Release-APK
-          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/release/*.apk
-          if-no-files-found: error
-
-      - name: Upload Release AAB
-        uses: actions/upload-artifact@v4
-        with:
-          name: PrayerClock-Release-AAB
-          path: ${{ env.PROJECT_DIR }}/app/build/outputs/bundle/release/*.aab
-          if-no-files-found: error
-
-      - name: Build Summary
-        if: always()
-        run: |
-          echo "## Prayer Clock Build" >> "$GITHUB_STEP_SUMMARY"
-          echo "APK and AAB build process finished." >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Clean Signing Key
-        if: always()
-        run: rm -f "$RUNNER_TEMP/release.jks"
-        
+          
