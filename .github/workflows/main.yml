@@ -1,5 +1,53 @@
 
-      - name: Find and Extract Android Project
+name: Prayer Clock Android Build
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prayer-clock-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build APK and AAB
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK Packages
+        run: |
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.0.0"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Extract Android Project
         shell: bash
         run: |
           set -e
@@ -7,25 +55,32 @@
           mkdir -p "$RUNNER_TEMP/prayerclock/outer"
           mkdir -p "$RUNNER_TEMP/prayerclock/project"
 
-          ARCHIVE="PrayerClock-Jamaat-Islamic-Update.zip"
+          ARCHIVE=""
 
-          if [ ! -f "$ARCHIVE" ]; then
-            ARCHIVE="100001000.zip"
-          fi
+          for FILE in \
+            "PrayerClock-Jamaat-Islamic-Update.zip" \
+            "100001000.zip"; do
+            if [ -f "$FILE" ]; then
+              ARCHIVE="$FILE"
+              break
+            fi
+          done
 
-          if [ ! -f "$ARCHIVE" ]; then
-            echo "::error::Project ZIP not found in repository root"
+          if [ -z "$ARCHIVE" ]; then
+            echo "::error::Project ZIP not found"
             ls -lah
             exit 1
           fi
 
-          unzip -oq "$ARCHIVE" -d "$RUNNER_TEMP/prayerclock/outer"
+          unzip -oq "$ARCHIVE" \
+            -d "$RUNNER_TEMP/prayerclock/outer"
 
           INNER=$(find "$RUNNER_TEMP/prayerclock/outer" \
             -type f -name "100001000.zip" -print -quit)
 
           if [ -n "$INNER" ]; then
-            unzip -oq "$INNER" -d "$RUNNER_TEMP/prayerclock/project"
+            unzip -oq "$INNER" \
+              -d "$RUNNER_TEMP/prayerclock/project"
           else
             cp -a "$RUNNER_TEMP/prayerclock/outer/." \
               "$RUNNER_TEMP/prayerclock/project/"
@@ -35,17 +90,57 @@
             -type f -name "settings.gradle.kts" -print -quit)
 
           if [ -z "$SETTINGS" ]; then
-            echo "::error::Android project settings.gradle.kts not found"
-            find "$RUNNER_TEMP/prayerclock/project" -maxdepth 4 -type f
+            echo "::error::Android project not found in ZIP"
+            find "$RUNNER_TEMP/prayerclock/project" \
+              -maxdepth 4 -type f
             exit 1
           fi
 
           PROJECT_ROOT=$(dirname "$SETTINGS")
 
           if [ ! -f "$PROJECT_ROOT/app/build.gradle.kts" ]; then
-            echo "::error::App Gradle file not found"
+            echo "::error::app/build.gradle.kts not found"
             exit 1
           fi
 
           echo "PROJECT_DIR=$PROJECT_ROOT" >> "$GITHUB_ENV"
+
+      - name: Run Unit Tests
+        run: |
+          gradle --no-daemon \
+            -p "$PROJECT_DIR" \
+            testDebugUnitTest
+
+      - name: Build Debug APK
+        run: |
+          gradle --no-daemon \
+            -p "$PROJECT_DIR" \
+            assembleDebug
+
+      - name: Build Release APK and AAB
+        run: |
+          gradle --no-daemon \
+            -p "$PROJECT_DIR" \
+            assembleRelease bundleRelease
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrayerClock-Debug-APK
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Upload Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrayerClock-Release-APK
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Upload Release AAB
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrayerClock-Release-AAB
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
           
