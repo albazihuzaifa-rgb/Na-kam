@@ -29,23 +29,41 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install Android SDK
+        shell: bash
         run: |
-          yes | sdkmanager --licenses
-          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+          set -e
+
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
+            -type f -name sdkmanager | sort -V | tail -n 1)
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::Android SDK Manager not found"
+            exit 1
+          fi
+
+          yes | "$SDKMANAGER" --licenses
+
+          "$SDKMANAGER" --install \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.0.0"
 
       - name: Find and Extract Android Project
+        shell: bash
         run: |
+          set -e
+
           if [ -f "settings.gradle.kts" ] && [ -f "app/build.gradle.kts" ]; then
             PROJECT_ROOT="$PWD"
           else
-            ARCHIVE=$(find . -type f -name "100001000.zip" -not -path "./.git/*" -print -quit)
+            ARCHIVE=$(find . -type f \
+              -name "100001000.zip" \
+              -not -path "./.git/*" \
+              -print -quit)
 
             if [ -z "$ARCHIVE" ]; then
-              echo "::error::100001000.zip not found in repository"
+              echo "::error::100001000.zip not found"
               find . -maxdepth 4 -type f
               exit 1
             fi
@@ -53,7 +71,8 @@ jobs:
             mkdir -p "$RUNNER_TEMP/prayerclock"
             unzip -oq "$ARCHIVE" -d "$RUNNER_TEMP/prayerclock"
 
-            SETTINGS=$(find "$RUNNER_TEMP/prayerclock" -type f -name "settings.gradle.kts" -print -quit)
+            SETTINGS=$(find "$RUNNER_TEMP/prayerclock" \
+              -type f -name "settings.gradle.kts" -print -quit)
 
             if [ -z "$SETTINGS" ]; then
               echo "::error::settings.gradle.kts missing"
@@ -67,7 +86,8 @@ jobs:
           test -f "$PROJECT_ROOT/app/src/main/AndroidManifest.xml"
 
           echo "PROJECT_DIR=$PROJECT_ROOT" >> "$GITHUB_ENV"
-          echo "Project found successfully"
+
+          echo "Android project found successfully"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -75,10 +95,14 @@ jobs:
           gradle-version: '8.11.1'
 
       - name: Run Unit Tests
-        run: gradle --no-daemon -p "$PROJECT_DIR" testDebugUnitTest
+        run: |
+          gradle --no-daemon \
+            -p "$PROJECT_DIR" testDebugUnitTest
 
       - name: Build Debug APK
-        run: gradle --no-daemon -p "$PROJECT_DIR" assembleDebug
+        run: |
+          gradle --no-daemon \
+            -p "$PROJECT_DIR" assembleDebug
 
       - name: Prepare Signing Key
         id: signing
@@ -87,19 +111,50 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        shell: bash
         run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+          set -e
+
+          if [ -n "$KEYSTORE_BASE64" ] && \
+             [ -n "$KEYSTORE_PASSWORD" ] && \
+             [ -n "$KEY_ALIAS" ] && \
+             [ -n "$KEY_PASSWORD" ]; then
+
+            echo "$KEYSTORE_BASE64" | base64 --decode \
+              > "$RUNNER_TEMP/release.jks"
+
             echo "KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
             echo "available=true" >> "$GITHUB_OUTPUT"
+
           else
             echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Signing secrets missing. Release files will be unsigned."
+            echo "::warning::Signing secrets are missing. Release may be unsigned."
           fi
 
       - name: Build Release APK and AAB
         run: |
-          gradle --no-daemon -p "$PROJECT_DIR" assembleRelease bundleRelease
+          gradle --no-daemon \
+            -p "$PROJECT_DIR" \
+            assembleRelease bundleRelease
+
+      - name: Verify Build Outputs
+        shell: bash
+        run: |
+          set -e
+
+          test -n "$(find "$PROJECT_DIR/app/build/outputs/apk/debug" \
+            -name '*.apk' -print -quit)"
+
+          test -n "$(find "$PROJECT_DIR/app/build/outputs/apk/release" \
+            -name '*.apk' -print -quit)"
+
+          test -n "$(find "$PROJECT_DIR/app/build/outputs/bundle/release" \
+            -name '*.aab' -print -quit)"
+
+          echo "APK and AAB files found successfully."
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
@@ -115,7 +170,7 @@ jobs:
           path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
 
-      - name: Upload AAB
+      - name: Upload Release AAB
         uses: actions/upload-artifact@v4
         with:
           name: PrayerClock-Release-AAB
@@ -126,12 +181,7 @@ jobs:
         if: always()
         run: |
           echo "## Prayer Clock Build" >> "$GITHUB_STEP_SUMMARY"
-          echo "APK and AAB build process completed." >> "$GITHUB_STEP_SUMMARY"
-          if [ "${{ steps.signing.outputs.available }}" = "true" ]; then
-            echo "Release signing configured." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "Release files are unsigned." >> "$GITHUB_STEP_SUMMARY"
-          fi
+          echo "APK and AAB build process finished." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Clean Signing Key
         if: always()
