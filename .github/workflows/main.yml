@@ -3,9 +3,7 @@ name: Prayer Clock Android Build
 
 on:
   push:
-    branches:
-      - main
-      - master
+    branches: [main, master]
   pull_request:
   workflow_dispatch:
 
@@ -35,7 +33,13 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
+      - name: Accept Android SDK Licenses
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses || true
+
       - name: Install Android SDK Packages
+        shell: bash
         run: |
           sdkmanager --install \
             "platform-tools" \
