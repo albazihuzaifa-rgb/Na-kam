@@ -30,22 +30,46 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: ''
+      - name: Configure Android SDK
+        shell: bash
+        run: |
+          set -e
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+
+          if [ -z "$SDK_ROOT" ]; then
+            echo "::error::Android SDK directory not found"
+            exit 1
+          fi
+
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" \
+            -type f -name sdkmanager -print -quit)
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found"
+            exit 1
+          fi
+
+          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
 
       - name: Accept Android SDK Licenses
         shell: bash
         run: |
           set -e
-          yes | sdkmanager --licenses
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses
+          set -o pipefail
 
       - name: Install Android SDK Packages
         shell: bash
         run: |
           set -e
-          sdkmanager --install \
+
+          "$SDKMANAGER" --install \
             "platform-tools" \
             "platforms;android-36" \
             "build-tools;36.0.0"
@@ -63,22 +87,18 @@ jobs:
           mkdir -p "$RUNNER_TEMP/prayerclock/outer"
           mkdir -p "$RUNNER_TEMP/prayerclock/project"
 
-          ARCHIVE=""
-
-          for FILE in \
-            "PrayerClock-Jamaat-Islamic-Update.zip" \
-            "100001000.zip"; do
-            if [ -f "$FILE" ]; then
-              ARCHIVE="$FILE"
-              break
-            fi
-          done
+          ARCHIVE=$(find . -maxdepth 4 -type f \
+            \( -name "PrayerClock-Jamaat-Islamic-Update.zip" \
+            -o -name "100001000.zip" \) \
+            -not -path "./.git/*" -print -quit)
 
           if [ -z "$ARCHIVE" ]; then
-            echo "::error::Project ZIP not found in repository root"
+            echo "::error::Project ZIP not found"
             ls -lah
             exit 1
           fi
+
+          echo "Using archive: $ARCHIVE"
 
           unzip -t "$ARCHIVE"
           unzip -oq "$ARCHIVE" \
@@ -97,10 +117,12 @@ jobs:
           fi
 
           SETTINGS=$(find "$RUNNER_TEMP/prayerclock/project" \
-            -type f -name "settings.gradle.kts" -print -quit)
+            -type f \
+            \( -name "settings.gradle.kts" \
+            -o -name "settings.gradle" \) -print -quit)
 
           if [ -z "$SETTINGS" ]; then
-            echo "::error::settings.gradle.kts not found"
+            echo "::error::Gradle settings file not found"
             find "$RUNNER_TEMP/prayerclock/project" \
               -maxdepth 5 -type f
             exit 1
@@ -108,8 +130,9 @@ jobs:
 
           PROJECT_ROOT=$(dirname "$SETTINGS")
 
-          if [ ! -f "$PROJECT_ROOT/app/build.gradle.kts" ]; then
-            echo "::error::app/build.gradle.kts not found"
+          if [ ! -f "$PROJECT_ROOT/app/build.gradle.kts" ] \
+            && [ ! -f "$PROJECT_ROOT/app/build.gradle" ]; then
+            echo "::error::App Gradle build file not found"
             exit 1
           fi
 
@@ -120,7 +143,6 @@ jobs:
         run: |
           set -e
           echo "Project: $PROJECT_DIR"
-          echo "Gradle files:"
           ls -la "$PROJECT_DIR"
           test -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
 
